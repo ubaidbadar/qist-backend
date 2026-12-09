@@ -141,7 +141,8 @@ export const setPassword = publicController.createHandlers(
     })
       .select('+tokenVersion +setup +passwordHash')
       .lean();
-    if (!account || !account.setup?.deviceBinding || account.passwordHash)
+    if (!account || !account.setup || account.passwordHash ||
+      (!account.setup.deviceBinding && account.setup.whatsappAccountVersion !== account.tokenVersion))
       throw new ValidationError(
         'Verification expired. Sign in again on your enrolled phone or request a new code.',
       );
@@ -163,6 +164,7 @@ export const setPassword = publicController.createHandlers(
         tokenVersion: account.tokenVersion,
         'setup.digest': digest,
         'setup.expiresAt': { $gt: new Date() },
+        passwordHash: null,
       },
       {
         $set: { passwordHash, sessions: [{ id, expiresAt }] },
@@ -174,7 +176,7 @@ export const setPassword = publicController.createHandlers(
       .select('+tokenVersion')
       .lean();
     if (!updated)
-      throw new ValidationError('Verification expired. Verify again with your enrolled Qist Locker.');
+      throw new ValidationError('Verification expired. Verify your phone again.');
     return c.json({
       data: {
         accessToken: await signCustomerToken(
@@ -332,7 +334,7 @@ export const verifyWhatsApp = publicController.createHandlers(
   async (c) => {
     c.header('Cache-Control', 'no-store');
     if (!whatsappAvailable()) throw new AppError('SERVICE_UNAVAILABLE', 503, 'WhatsApp sign-in is unavailable.');
-    const { requestId, nonce, code } = c.req.valid('json');
+    const { requestId, nonce, code, passwordSetup } = c.req.valid('json');
     const now = new Date();
     const invalid = () => new AppError('OTP_CODE_INVALID', 400, 'That code is incorrect or expired.');
     const nonceHash = signinHash(nonce);
@@ -357,6 +359,23 @@ export const verifyWhatsApp = publicController.createHandlers(
       { $set: { state: 'claimed' } },
     );
     if (consumed.modifiedCount !== 1) throw invalid();
+    if (passwordSetup) {
+      const account = await CustomerAccount.findOne({
+        _id: request.accountId, phone: request.phone, tokenVersion: request.accountVersion,
+      }).select('+passwordHash +tokenVersion').lean();
+      if (!account) throw invalid();
+      if (!account.passwordHash) {
+        const setupToken = randomBytes(32).toString('base64url');
+        const expiresAt = new Date(Date.now() + RESET_TTL);
+        const updated = await CustomerAccount.updateOne(
+          { _id: account._id, tokenVersion: account.tokenVersion, passwordHash: null },
+          { $set: { setup: { digest: setupDigest(request.phone, setupToken), expiresAt,
+            whatsappAccountVersion: account.tokenVersion } } },
+        );
+        if (updated.modifiedCount !== 1) throw invalid();
+        return c.json({ data: { next: 'password' as const, phone: request.phone, setupToken, expiresAt: expiresAt.toISOString() } });
+      }
+    }
     const id = crypto.randomUUID();
     const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_MS);
     const updated = await CustomerAccount.findOneAndUpdate(
@@ -366,6 +385,7 @@ export const verifyWhatsApp = publicController.createHandlers(
     ).select('_id +tokenVersion').lean();
     if (!updated) throw invalid();
     return c.json({ data: {
+      next: 'session' as const,
       accessToken: await signCustomerToken({ sub: String(updated._id), ver: updated.tokenVersion, sid: id }, expiresAt),
       expiresAt: expiresAt.toISOString(),
     } });

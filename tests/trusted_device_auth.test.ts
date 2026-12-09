@@ -245,6 +245,29 @@ describe.skipIf(!hasDatabase)('trusted Locker authentication', () => {
     expect(account?.passwordHash).toBeNull();
   });
 
+  test('WhatsApp first setup issues a one-use password proof, not a session', async () => {
+    const o = await owner();
+    const n = nonce();
+    const requested = await call<{ requestId: string }>('POST', '/customer-app/auth/whatsapp/request',
+      { body: { phone: o.phone, nonce: n } });
+    expect(requested.status).toBe(201);
+    const code = whatsappTestOutbox.filter((m) => m.phone === o.phone).at(-1)!.code;
+    const body = { requestId: requested.data.requestId, nonce: n, code, passwordSetup: true };
+    const proof = await call<{ next: string; phone: string; setupToken: string }>(
+      'POST', '/customer-app/auth/whatsapp/verify', { body });
+    expect(proof.status).toBe(200);
+    expect(proof.data.next).toBe('password');
+    expect(proof.data).not.toHaveProperty('accessToken');
+    expect(proof.data.phone).toBe(o.phone);
+    expect((await call('POST', '/customer-app/auth/whatsapp/verify', { body })).status).toBe(400);
+    const setup = { phone: o.phone, setupToken: proof.data.setupToken, password: 'test-password-123' };
+    const saved = await call<{ accessToken: string }>('POST', '/customer-app/auth/set-password', { body: setup });
+    expect(saved.status).toBe(200);
+    expect(saved.data.accessToken).toBeTruthy();
+    expect((await call('POST', '/customer-app/auth/set-password', { body: setup })).status).toBe(400);
+    expect((await call('POST', '/customer-app/auth/login', { body: { phone: o.phone, password: setup.password } })).status).toBe(200);
+  });
+
   test('WhatsApp is nonce-bound, one-use and never changes a password', async () => {
     const o = await owner();
     const n = nonce();
