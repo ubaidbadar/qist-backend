@@ -18,6 +18,13 @@ export const customerDeviceAuthExchangeSchema = z.object({
   nonce: deviceHandoffTokenSchema,
   sessionOnly: z.boolean().default(false),
 });
+export const customerWhatsappRequestSchema = customerRecoverySchema.extend({ nonce: deviceHandoffTokenSchema });
+export const customerWhatsappVerifySchema = z.object({
+  requestId: objectIdSchema,
+  nonce: deviceHandoffTokenSchema,
+  code: z.string().regex(/^\d{6}$/),
+  passwordSetup: z.boolean().default(false),
+});
 export interface CustomerDeviceAuthSession {
   next: 'session';
   accessToken: string;

@@ -50,6 +50,12 @@ const envSchema = z
     SMTP_FROM: optionalText,
     /** Customer app maintenance gate; disabled until explicitly configured. */
     CUSTOMER_APP_MAINTENANCE: z.stringbool().default(false),
+    CUSTOMER_WHATSAPP_ENABLED: z.stringbool().default(true),
+    WHATSAPP_ACCESS_TOKEN: optionalText,
+    WHATSAPP_PHONE_NUMBER_ID: z.preprocess((value) => value === '' ? undefined : value, z.string().regex(/^\d+$/).optional()),
+    WHATSAPP_AUTH_TEMPLATE: optionalText,
+    WHATSAPP_TEMPLATE_LANGUAGE: z.string().default('en_US'),
+    WHATSAPP_GRAPH_VERSION: z.preprocess((value) => value === '' ? undefined : value, z.string().regex(/^v\d+\.0$/).optional()),
     /** Where phones download the device app during QR setup (https, ours). Needed to issue an enrolment QR. */
     DEVICE_APP_APK_URL: z.preprocess((value) => (value === '' ? undefined : value), z.url().optional()),
     /** Empty disables deferred installation without affecting enrollment or existing device check-ins. */
