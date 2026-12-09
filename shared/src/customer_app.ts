@@ -16,6 +16,7 @@ const deviceHandoffTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Invali
 export const customerDeviceAuthExchangeSchema = z.object({
   ticket: deviceHandoffTokenSchema,
   nonce: deviceHandoffTokenSchema,
+  sessionOnly: z.boolean().default(false),
 });
 export interface CustomerDeviceAuthSession {
   next: 'session';

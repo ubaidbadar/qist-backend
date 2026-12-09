@@ -43,6 +43,7 @@ const visible = (r: {
   nonceHash: string;
   expiresAt: Date;
   createdAt: Date;
+  numberChoices?: string[];
 }) => ({
   requestId: String(r._id),
   kind: r.kind,
@@ -50,6 +51,7 @@ const visible = (r: {
   nonceHash: r.nonceHash,
   expiresAt: r.expiresAt.toISOString(),
   createdAt: r.createdAt.toISOString(),
+  ...(r.numberChoices?.length === 3 ? { choices: r.numberChoices } : {}),
 });
 
 export const localChallenge = publicController.createHandlers(
@@ -182,7 +184,20 @@ export const remoteChallenge = publicController.createHandlers(
       }
     }
     const number = randomInt(1000).toString().padStart(3, '0');
+    // Match mode is opt-in; legacy clients retain manual entry or Locker OTP.
+    const choices = [number];
+    if (method === 'match') {
+      while (choices.length < 3) {
+        const option = randomInt(1000).toString().padStart(3, '0');
+        if (!choices.includes(option)) choices.push(option);
+      }
+      for (let i = choices.length - 1; i > 0; i--) {
+        const j = randomInt(i + 1);
+        [choices[i], choices[j]] = [choices[j]!, choices[i]!];
+      }
+    }
     const request = await DeviceSignin.create({
+      ...(method === 'match' ? { numberChoices: choices } : {}),
       kind: method === 'otp' ? 'otp' : 'remote',
       phone,
       nonceHash: signinHash(nonce),
@@ -191,7 +206,7 @@ export const remoteChallenge = publicController.createHandlers(
       expiresAt: new Date(Date.now() + SIGNIN_TTL_MS),
     });
     // Reply shape is identical when no eligible device exists; do not reveal account registration.
-    const [candidate] = await Customer.aggregate<{
+    const candidates = await Customer.aggregate<{
       device: {
         _id: Types.ObjectId;
         orgId: Types.ObjectId;
@@ -237,10 +252,22 @@ export const remoteChallenge = publicController.createHandlers(
         },
       },
       { $unwind: '$device' },
-      { $limit: 1 },
+      { $group: { _id: '$device._id', device: { $first: '$device' } } },
+      { $sort: { _id: -1 } },
+      { $limit: method === 'match' ? 20 : 1 },
       { $project: { device: 1 } },
     ]);
-    if (candidate) {
+    const candidate = candidates[0];
+    if (method === 'match' && candidates.length) {
+      const targets = candidates.map(({ device }) => ({
+        deviceId: device._id,
+        orgId: device.orgId,
+        enrollmentHash: device.enrollment.secretHash,
+        keyId: device.enrollment.authKeyId,
+      }));
+      await DeviceSignin.updateOne({ _id: request._id, state: 'pending' }, { $set: { targets } });
+      for (const target of targets) void wakeDevice(target.orgId, target.deviceId);
+    } else if (candidate) {
       const device = candidate.device;
       await DeviceSignin.updateOne(
         { _id: request._id, state: 'pending' },
@@ -281,17 +308,18 @@ export const pendingRequests = deviceController.createHandlers(async (c) => {
   if (!current?.enrollment?.authKeyId || current.stockStatus === 'released')
     return c.json({ data: { requests: [] } });
   const requests = await DeviceSignin.find({
-    deviceId: device._id,
-    orgId: device.orgId,
     kind: { $in: ['remote', 'otp'] },
     state: 'pending',
-    enrollmentHash: current.enrollment.secretHash,
-    keyId: current.enrollment.authKeyId,
+    $or: [
+      { deviceId: device._id, orgId: device.orgId, enrollmentHash: current.enrollment.secretHash, keyId: current.enrollment.authKeyId },
+      { targets: { $elemMatch: { deviceId: device._id, orgId: device.orgId, enrollmentHash: current.enrollment.secretHash, keyId: current.enrollment.authKeyId } } },
+    ],
     attempts: { $lt: 5 },
     ...fresh(),
   })
     .sort({ createdAt: -1 })
     .limit(5)
+    .select('+numberChoices')
     .lean();
   c.header('Cache-Control', 'no-store');
   return c.json({ data: { requests: requests.map(visible) } });
@@ -302,17 +330,27 @@ export const decide = deviceController.createHandlers(validate('json', approveSi
   const input = c.req.valid('json');
   const request = await DeviceSignin.findOne({
     _id: input.requestId,
-    deviceId: device._id,
-    orgId: device.orgId,
+    $or: [
+      { deviceId: device._id, orgId: device.orgId },
+      { targets: { $elemMatch: { deviceId: device._id, orgId: device.orgId, enrollmentHash: device.enrollmentHash } } },
+    ],
     state: 'pending',
     attempts: { $lt: 5 },
     ...fresh(),
   })
-    .select('+enrollmentHash +numberHash +phone')
+    .select('+enrollmentHash +numberHash +phone +targets +numberChoices')
     .lean();
-  if (!request?.enrollmentHash || !request.phone) throw expired();
+  if (!request?.phone) throw expired();
   if (request.kind === 'otp' && input.decision === 'approve') throw expired();
-  const current = await currentSigninDevice(device._id, device.orgId, request.enrollmentHash, request.keyId);
+  const match = request.numberChoices?.length === 3;
+  const target = match ? request.targets?.find((t) =>
+    String(t.deviceId) === String(device._id) && String(t.orgId) === String(device.orgId) &&
+    t.enrollmentHash === device.enrollmentHash
+  ) : null;
+  const enrollmentHash = match ? target?.enrollmentHash : request.enrollmentHash;
+  const keyId = match ? target?.keyId : request.keyId;
+  if (!enrollmentHash || !keyId) throw expired();
+  const current = await currentSigninDevice(device._id, device.orgId, enrollmentHash, keyId);
   if (current.enrollment.secretHash !== device.enrollmentHash) throw expired();
   if (
     !current.enrollment.authPublicKey ||
@@ -327,12 +365,15 @@ export const decide = deviceController.createHandlers(validate('json', approveSi
   if (
     request.kind === 'remote' &&
     input.decision === 'approve' &&
-    signinHash(input.number ?? '') !== request.numberHash
+    (signinHash(input.number ?? '') !== request.numberHash ||
+      (match && !request.numberChoices.includes(input.number ?? '')))
   ) {
+    // A choice among three options must not be retryable on any of the enrolled phones.
     await DeviceSignin.updateOne(
-      { _id: request._id, state: 'pending', attempts: { $lt: 5 } },
-      { $inc: { attempts: 1 } },
+      { _id: request._id, state: 'pending', attempts: { $lt: 5 }, ...fresh() },
+      match ? { $set: { state: 'denied' }, $inc: { attempts: 1 } } : { $inc: { attempts: 1 } },
     );
+    if (match) for (const t of request.targets) void wakeDevice(t.orgId, t.deviceId);
     throw new AppError('VALIDATION_ERROR', 400, 'The number does not match.');
   }
   const account = input.decision === 'approve' ? await signinAccount(request.phone) : null;
@@ -341,12 +382,14 @@ export const decide = deviceController.createHandlers(validate('json', approveSi
     {
       $set: {
         state: input.decision === 'approve' ? 'approved' : 'denied',
+        ...(match ? { deviceId: device._id, orgId: device.orgId, enrollmentHash, keyId } : {}),
         accountId: account?._id ?? null,
         accountVersion: account?.tokenVersion ?? null,
       },
     },
   );
   if (result.modifiedCount !== 1) throw expired();
+  if (match) for (const t of request.targets) void wakeDevice(t.orgId, t.deviceId);
   c.header('Cache-Control', 'no-store');
   return c.json({ data: { ok: true } });
 });

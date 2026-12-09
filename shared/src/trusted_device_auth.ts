@@ -6,7 +6,7 @@ export const localSigninSchema = z.object({ nonce, phone: mobileSchema.optional(
 export const remoteSigninSchema = z.object({
   nonce,
   phone: mobileSchema,
-  method: z.enum(['approval', 'otp']).default('approval'),
+  method: z.enum(['approval', 'otp', 'match']).default('approval'),
 });
 export const signinClaimSchema = z.object({ nonce, requestId: id });
 export const registerSigninKeySchema = z.object({

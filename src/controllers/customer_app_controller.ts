@@ -188,7 +188,7 @@ export const exchangeDeviceHandoff = publicController.createHandlers(
   validate('json', customerDeviceAuthExchangeSchema),
   async (c) => {
     c.header('Cache-Control', 'no-store');
-    const { ticket, nonce } = c.req.valid('json');
+    const { ticket, nonce, sessionOnly } = c.req.valid('json');
     const hash = (value: string) => createHash('sha256').update(value).digest('hex');
     const now = new Date();
 
@@ -212,7 +212,8 @@ export const exchangeDeviceHandoff = publicController.createHandlers(
       .lean();
     if (!account) throw new UnauthorizedError('Please try signing in again.');
 
-    if (account.passwordHash) {
+    // Opt-in preserves legacy clients' first-password flow. The ticket has already been verified and consumed.
+    if (account.passwordHash || sessionOnly) {
       const id = crypto.randomUUID();
       const expiresAt = new Date(Date.now() + CUSTOMER_SESSION_MS);
       const updated = await CustomerAccount.findOneAndUpdate(
