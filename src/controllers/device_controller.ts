@@ -62,20 +62,25 @@ export const enroll = publicController.createHandlers(validate('json', deviceEnr
 /** POST /device/checkin — the phone reports in, collects pending commands (marked delivered) and the lock screen. */
 export const checkin = deviceController.createHandlers(validate('json', deviceCheckinSchema), async (c) => {
   const { device } = c.var;
-  const { pushToken, appVersion, customerApp } = c.req.valid('json');
+  const { pushToken, appVersion, customerApp, factoryResetAllowed } = c.req.valid('json');
 
   const set: Record<string, unknown> = { 'enrollment.lastCheckInAt': new Date() };
   if (pushToken !== undefined) set['enrollment.pushToken'] = pushToken;
   if (appVersion !== undefined) set['enrollment.appVersion'] = appVersion;
   if (customerApp !== undefined) set['enrollment.customerApp'] = { ...customerApp, reportedAt: new Date() };
+  if (typeof factoryResetAllowed === 'boolean') {
+    set['enrollment.factoryResetReported'] = factoryResetAllowed;
+    set['enrollment.factoryResetReportedAt'] = new Date();
+  }
 
   const payload = await withTransaction(async () => {
     // Return the updated lock state with the check-in write; no second device read.
     const current = await Device.findOneAndUpdate(
-      { _id: device._id, orgId: device.orgId },
+      { _id: device._id, orgId: device.orgId, 'enrollment.secretHash': device.enrollmentHash },
       { $set: set },
       { returnDocument: 'after' },
-    ).select('lockState').lean();
+    ).select('lockState stockStatus enrollment.factoryResetAllowed').lean();
+    if (!current) throw new UnauthorizedError();
     await DeviceCommand.updateMany(
       { orgId: device.orgId, deviceId: device._id, status: 'pending' },
       { $set: { status: 'delivered' } },
@@ -86,7 +91,7 @@ export const checkin = deviceController.createHandlers(validate('json', deviceCh
       .lean();
     const commands: PendingCommand[] = open.map((cmd) => ({ _id: String(cmd._id), type: cmd.type }));
     const lockScreen = await lockScreenFor({ orgId: device.orgId, deviceId: device._id, lockState: current?.lockState ?? 'unlocked' });
-    return { lockState: current?.lockState ?? 'unlocked', lockScreen, commands, checkInSeconds: DEVICE_CHECKIN_SECONDS, customerAppRelease: env.CUSTOMER_APP_RELEASE_JSON ?? null } satisfies DeviceCheckin;
+    return { lockState: current?.lockState ?? 'unlocked', lockScreen, commands, checkInSeconds: DEVICE_CHECKIN_SECONDS, factoryResetAllowed: current.stockStatus === 'sold' && current.enrollment?.factoryResetAllowed === true, customerAppRelease: env.CUSTOMER_APP_RELEASE_JSON ?? null } satisfies DeviceCheckin;
   });
 
   return c.json({ data: payload });

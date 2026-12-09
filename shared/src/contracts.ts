@@ -96,7 +96,7 @@ export interface ContractWithSchedule extends Contract {
   /** Last lock state acknowledged by the enrolled phone, null when unavailable. */
   deviceLockState: DeviceLockState | null;
   /** Confirmed management enrollment; absent on older API versions. No device credentials. */
-  deviceEnrollment?: { enrolledAt: string; lastCheckInAt: string | null; appVersion: string } | null;
+  deviceEnrollment?: { enrolledAt: string; lastCheckInAt: string | null; appVersion: string; factoryResetAllowed?: boolean; factoryResetReported?: boolean; factoryResetReportedAt?: string } | null;
   installments: Installment[];
   payments?: Payment[];
   commands?: DeviceCommand[];

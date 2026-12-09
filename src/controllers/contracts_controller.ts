@@ -108,7 +108,7 @@ async function loadContract(auth: AuthUser, id: string | undefined) {
         let: { deviceId: '$deviceId', orgId: '$orgId' },
         pipeline: [
           { $match: { $expr: { $and: [{ $eq: ['$_id', '$$deviceId'] }, { $eq: ['$orgId', '$$orgId'] }] } } },
-          { $project: { lockState: 1, 'enrollment.enrolledAt': 1, 'enrollment.lastCheckInAt': 1, 'enrollment.appVersion': 1 } },
+          { $project: { lockState: 1, 'enrollment.enrolledAt': 1, 'enrollment.lastCheckInAt': 1, 'enrollment.appVersion': 1, 'enrollment.factoryResetAllowed': 1, 'enrollment.factoryResetReported': 1, 'enrollment.factoryResetReportedAt': 1 } },
         ],
         as: 'matchedDevice',
       },

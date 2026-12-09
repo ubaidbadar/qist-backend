@@ -5,7 +5,7 @@ import { Device } from '../src/models/device';
 import { Contract as ContractModel } from '../src/models/contract';
 import { env } from '../src/config/env';
 import { VALID_RELEASE } from './customer_install_fixture';
-import { call, newCustomer, prepareDatabase, randomImei, signupOrg } from './api';
+import { addMember, call, newCustomer, prepareDatabase, randomImei, signupOrg } from './api';
 import { hasDatabase } from './setup';
 
 describe.skipIf(!hasDatabase)('device API (Phase 2)', () => {
@@ -105,6 +105,25 @@ describe.skipIf(!hasDatabase)('device API (Phase 2)', () => {
     expect(detail.data.deviceEnrollment?.lastCheckInAt).toBeTruthy();
     expect(detail.data.deviceEnrollment).not.toHaveProperty('secretHash');
     expect(detail.data.deviceEnrollment).not.toHaveProperty('pushToken');
+  });
+
+  test('factory reset is disabled by default and only an owner can change an enrolled phone policy', async () => {
+    const phone = await enrolledPhone();
+    const url = `/devices/${phone.deviceId}/factory-reset-policy`;
+    expect((await checkin(phone.token)).data.factoryResetAllowed).toBe(false);
+    const staff = await addMember(shop.token, 'staff', [branch]);
+    const body = { allowed: true, reason: 'Customer requested maintenance reset' };
+    expect((await call('PATCH', url, { token: staff.token, body })).status).toBe(403);
+    const other = await signupOrg();
+    expect((await call('PATCH', url, { token: other.token, body })).status).toBe(404);
+    expect((await call('PATCH', url, { token: shop.token, body })).status).toBe(200);
+    expect((await checkin(phone.token, { factoryResetAllowed: false })).data.factoryResetAllowed).toBe(true);
+    await checkin(phone.token, { factoryResetAllowed: true });
+    const detail = (await call<DeviceDoc>('GET', `/devices/${phone.deviceId}`, { token: shop.token })).data;
+    expect(detail.enrollment?.factoryResetAllowed).toBe(true);
+    expect(detail.enrollment?.factoryResetReported).toBe(true);
+    expect((await call('PATCH', url, { token: shop.token, body: { allowed: false, reason: 'Maintenance completed' } })).status).toBe(200);
+    expect((await checkin(phone.token)).data.factoryResetAllowed).toBe(false);
   });
 
   test('check-in needs the device credential', async () => {

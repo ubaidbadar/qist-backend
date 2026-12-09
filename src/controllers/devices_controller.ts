@@ -1,4 +1,4 @@
-import { can, deviceCreateSchema, deviceListQuerySchema, deviceTransferSchema, deviceUpdateSchema, ENROLLMENT_TOKEN_TTL_MINUTES, type EnrollmentTicket } from '@shop/shared';
+import { can, deviceCreateSchema, deviceListQuerySchema, deviceTransferSchema, deviceUpdateSchema, factoryResetPolicySchema, ENROLLMENT_TOKEN_TTL_MINUTES, type EnrollmentTicket } from '@shop/shared';
 import type { Types } from 'mongoose';
 import { withTransaction } from '../db/transaction';
 import { recordAudit } from '../lib/audit';
@@ -10,6 +10,7 @@ import { paginate } from '../lib/paginate';
 import { assertProvisioningConfigured, provisioningPayload } from '../lib/provisioning';
 import { scopeFilter, usableBranch, worksAt } from '../lib/scope';
 import { createTokenFor } from '../lib/tokens';
+import { wakeDevice } from '../lib/push';
 import { validate } from '../lib/validate';
 import { Branch } from '../models/branch';
 import { Device } from '../models/device';
@@ -116,6 +117,28 @@ export const update = authedController.createHandlers(validate('json', deviceUpd
     return result;
   });
   return c.json({ data: updated });
+});
+
+/** Only an owner can change this policy; it applies to the current enrollment, not a future buyer. */
+export const factoryResetPolicy = authedController.createHandlers(validate('json', factoryResetPolicySchema), async (c) => {
+  const { auth } = c.var;
+  const { allowed, reason } = c.req.valid('json');
+  const device = await findDevice(auth, c.req.param('id'));
+  if (!device.enrollment || device.stockStatus !== 'sold') throw new ConflictError('Only an enrolled sold phone can change this setting');
+  await withTransaction(async () => {
+    const changed = await Device.updateOne(
+      { _id: device._id, orgId: auth.orgId, stockStatus: 'sold', 'enrollment.enrolledAt': device.enrollment!.enrolledAt },
+      { $set: { 'enrollment.factoryResetAllowed': allowed }, $unset: { 'enrollment.factoryResetReported': 1, 'enrollment.factoryResetReportedAt': 1 } },
+    );
+    if (changed.matchedCount !== 1) throw new ConflictError('The phone enrollment changed; refresh and try again.');
+    await recordAudit(auth, {
+      action: 'device.factory_reset_policy_changed', entity: 'device', entityId: device._id, branchId: device.branchId,
+      summary: allowed ? 'Allowed factory reset from Settings' : 'Disabled factory reset from Settings',
+      metadata: { allowed, reason },
+    });
+  });
+  void wakeDevice(auth.orgId, device._id);
+  return c.json({ data: { allowed } });
 });
 
 /** POST /devices/:id/transfer: moves a phone in stock to another branch. */

@@ -36,6 +36,9 @@ export const deviceCreateSchema = z.object({
 /** The branch is changed by a transfer, not an edit. */
 export const deviceUpdateSchema = z.object(fields).omit({ branchId: true }).partial();
 
+/** A retailer owner can permit Settings reset on one currently enrolled phone. */
+export const factoryResetPolicySchema = z.object({ allowed: z.boolean(), reason: textSchema(300).min(5, 'Say why, in a few words') });
+
 export const deviceTransferSchema = z.object({ toBranchId: objectIdSchema });
 
 export const deviceListQuerySchema = pageQuerySchema.extend({
@@ -65,7 +68,7 @@ export interface Device {
   stockStatus: DeviceStockStatus;
   lockState: DeviceLockState;
   /** Set once the device app has enrolled with the setup QR (Phase 2). */
-  enrollment: { enrolledAt: string; lastCheckInAt: string | null; appVersion: string; customerApp?: CustomerAppReport & { reportedAt: string } } | null;
+  enrollment: { enrolledAt: string; lastCheckInAt: string | null; appVersion: string; factoryResetAllowed?: boolean; factoryResetReported?: boolean; factoryResetReportedAt?: string; customerApp?: CustomerAppReport & { reportedAt: string } } | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
