@@ -8,7 +8,7 @@ const targetSchema = new Schema({
 }, { _id: false });
 
 const schema = new Schema({
-  kind: { type: String, enum: ['local', 'remote', 'otp', 'match'], required: true },
+  kind: { type: String, enum: ['local', 'remote', 'otp', 'match', 'whatsapp'], required: true },
   nonceHash: { type: String, required: true },
   challenge: { type: String, required: true },
   expiresAt: { type: Date, required: true },

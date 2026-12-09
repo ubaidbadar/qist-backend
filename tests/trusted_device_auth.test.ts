@@ -22,6 +22,7 @@ import {
   validSigninSignature,
 } from '../src/lib/trusted_device_auth';
 
+import { whatsappTestOutbox } from '../src/lib/whatsapp';
 import fixture from './fixtures/trusted-signin.json';
 
 test('Java-compatible canonical signature fixture rejects changed purpose and number', () => {
@@ -226,6 +227,44 @@ describe.skipIf(!hasDatabase)('trusted Locker authentication', () => {
     expect((await claim(meta.requestId, n)).data.state).toBe('pending');
     expect((await decision(o, meta, 'approve', remote.data.number)).status).toBe(200);
     expect((await claim(meta.requestId, n)).data.state).toBe('approved');
+  });
+
+  test('new verified Locker clients can sign in without creating a password', async () => {
+    const o = await owner();
+    const proof = await local(o);
+    expect((await decision(o, proof.meta, 'approve')).status).toBe(200);
+    const approved = await claim(proof.meta.requestId, proof.n);
+    const exchange = await call<{ next: string; accessToken: string }>(
+      'POST', '/customer-app/auth/device/exchange',
+      { body: { ticket: approved.data.ticket, nonce: proof.n, sessionOnly: true } },
+    );
+    expect(exchange.status).toBe(200);
+    expect(exchange.data.next).toBe('session');
+    expect(exchange.data.accessToken).toBeTruthy();
+    const account = await CustomerAccount.findOne({ phone: o.phone }).select('+passwordHash').lean();
+    expect(account?.passwordHash).toBeNull();
+  });
+
+  test('WhatsApp is nonce-bound, one-use and never changes a password', async () => {
+    const o = await owner();
+    const n = nonce();
+    const requested = await call<{ requestId: string }>('POST', '/customer-app/auth/whatsapp/request',
+      { body: { phone: o.phone, nonce: n } });
+    expect(requested.status).toBe(201);
+    const code = whatsappTestOutbox.filter((m) => m.phone === o.phone).at(-1)!.code;
+    expect(requested.data).not.toHaveProperty('code');
+    const verify = (candidate: string, proofNonce = n) => call<{ accessToken: string }>(
+      'POST', '/customer-app/auth/whatsapp/verify',
+      { body: { requestId: requested.data.requestId, nonce: proofNonce, code: candidate } },
+    );
+    expect((await verify(code, nonce())).status).toBe(400);
+    expect((await verify(code === '000000' ? '000001' : '000000')).status).toBe(400);
+    const result = await verify(code);
+    expect(result.status).toBe(200);
+    expect(result.data.accessToken).toBeTruthy();
+    expect((await verify(code)).status).toBe(400);
+    const account = await CustomerAccount.findOne({ phone: o.phone }).select('+passwordHash').lean();
+    expect(account?.passwordHash).toBeNull();
   });
 
   test('match requests reach every eligible phone and exactly one decision wins', async () => {

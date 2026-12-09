@@ -379,6 +379,7 @@ export const decide = deviceController.createHandlers(validate('json', approveSi
         { $set: { state: 'denied' }, $inc: { attempts: 1 } },
       );
       if (denied.modifiedCount !== 1) throw expired();
+      for (const peer of request.targets ?? []) void wakeDevice(peer.orgId, peer.deviceId);
     } else {
       await DeviceSignin.updateOne(
         { _id: request._id, state: 'pending', attempts: { $lt: 5 } },
@@ -406,6 +407,9 @@ export const decide = deviceController.createHandlers(validate('json', approveSi
     },
   );
   if (result.modifiedCount !== 1) throw expired();
+  if (request.kind === 'match') {
+    for (const peer of request.targets ?? []) void wakeDevice(peer.orgId, peer.deviceId);
+  }
   c.header('Cache-Control', 'no-store');
   return c.json({ data: { ok: true } });
 });
@@ -454,10 +458,13 @@ export const claim = publicController.createHandlers(validate('json', signinClai
 
 export const cancel = publicController.createHandlers(validate('json', signinClaimSchema), async (c) => {
   const { requestId, nonce } = c.req.valid('json');
-  await DeviceSignin.updateOne(
+  const cancelled = await DeviceSignin.findOneAndUpdate(
     { _id: requestId, nonceHash: signinHash(nonce), state: { $in: ['pending', 'approved'] } },
     { $set: { state: 'cancelled' } },
-  );
+  ).select('+targets').lean();
+  if (cancelled?.kind === 'match') {
+    for (const peer of cancelled.targets ?? []) void wakeDevice(peer.orgId, peer.deviceId);
+  }
   c.header('Cache-Control', 'no-store');
   return c.json({ data: { ok: true } });
 });
