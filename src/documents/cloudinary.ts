@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { v2 as cloudinary } from 'cloudinary';
 import { env } from '../config/env';
 
 function credentials() {
@@ -22,8 +22,9 @@ function account() {
 }
 function signed(params: Record<string, string>) {
   const { key, secret } = account();
-  const ordered = Object.keys(params).sort().map(k => k + '=' + params[k]).join('&');
-  return { ...params, api_key: key, signature: createHash('sha256').update(ordered + secret).digest('hex') };
+  const options = { api_key: key, api_secret: secret, signature_algorithm: 'sha256' };
+  const { signature, api_key } = cloudinary.utils.sign_request(params, options);
+  return { ...params, signature, api_key };
 }
 function endpoint(resource: string, action: string) {
   return 'https://api.cloudinary.com/v1_1/' + encodeURIComponent(account().cloud) + '/' + resource + '/' + action;
@@ -43,9 +44,10 @@ export async function cloudWrite(key: string, file: Blob) {
 }
 export async function cloudStream(key: string) {
   const { cloud, secret } = account();
-  // The default short delivery signature uses SHA-1; upload requests above use SHA-256.
-  const sig = createHash('sha1').update(key + secret).digest('base64url').slice(0, 8);
-  const url = 'https://res.cloudinary.com/' + encodeURIComponent(cloud) + '/raw/authenticated/s--' + sig + '--/' + key.split('/').map(encodeURIComponent).join('/');
+  const url = cloudinary.url(key, {
+    cloud_name: cloud, api_secret: secret, secure: true, sign_url: true,
+    resource_type: 'raw', type: 'authenticated', long_url_signature: true,
+  });
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60_000) });
   if (!response.ok || !response.body) throw new Error('Private upload could not be read');
   return response.body;
@@ -53,5 +55,7 @@ export async function cloudStream(key: string) {
 export async function cloudRemove(key: string, resource = 'raw') {
   const body = new URLSearchParams(signed({ public_id: key, timestamp: String(Math.floor(Date.now()/1000)), type: 'authenticated', invalidate: 'true' }));
   const response = await fetch(endpoint(resource, 'destroy'), { method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(30_000) });
-  if (!response.ok || !['ok', 'not found'].includes((await response.json()).result)) throw new Error('Private file removal failed');
+  const result: unknown = response.ok ? await response.json() : null;
+  if (!result || typeof result !== 'object' || !('result' in result) || (result.result !== 'ok' && result.result !== 'not found'))
+    throw new Error('Private file removal failed');
 }

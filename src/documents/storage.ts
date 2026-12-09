@@ -11,24 +11,27 @@ export interface DocumentStorage {
   remove(key: string): Promise<void>;
 }
 let storage: DocumentStorage | undefined;
-export function documentStorageReady() {
-  const privateBucket = env.DOCUMENTS_R2_BUCKET && env.R2_ACCOUNT_ID &&
+function privateBucketReady() {
+  return env.DOCUMENTS_R2_BUCKET && env.R2_ACCOUNT_ID &&
     env.DOCUMENTS_R2_ACCESS_KEY_ID && env.DOCUMENTS_R2_SECRET_ACCESS_KEY;
+}
+export function documentStorageReady() {
   const scanner = env.DOCUMENT_PROCESSOR_URL || env.DOCUMENT_PROCESSOR_SECRET
     ? env.DOCUMENT_PROCESSOR_URL && env.DOCUMENT_PROCESSOR_SECRET
     : localScanner();
-  return Boolean(storage || ((cloudinaryReady() || privateBucket) && scanner));
+  return Boolean(storage || ((cloudinaryReady() || privateBucketReady()) && scanner));
 }
 export function getDocumentStorage(): DocumentStorage {
   if (storage) return storage;
-  if (!documentStorageReady())
-    throw new AppError('SERVICE_UNAVAILABLE', 503, 'Document uploads are not available yet.');
-  const client = () => new S3Client({
-    bucket: env.DOCUMENTS_R2_BUCKET,
-    endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-    accessKeyId: env.DOCUMENTS_R2_ACCESS_KEY_ID,
-    secretAccessKey: env.DOCUMENTS_R2_SECRET_ACCESS_KEY,
-  });
+  const client = () => {
+    if (!privateBucketReady()) throw new AppError('SERVICE_UNAVAILABLE', 503, 'Private document storage is unavailable.');
+    return new S3Client({
+      bucket: env.DOCUMENTS_R2_BUCKET,
+      endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      accessKeyId: env.DOCUMENTS_R2_ACCESS_KEY_ID,
+      secretAccessKey: env.DOCUMENTS_R2_SECRET_ACCESS_KEY,
+    });
+  };
   return {
     async write(key, file, type) {
       if (isCloudKey(key)) return cloudWrite(key, file);
