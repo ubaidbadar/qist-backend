@@ -2,7 +2,15 @@
 
 Uploads are disabled per retailer by default. No document is sent to the public APK bucket. Existing check-in, lock/unlock and payment paths do not call the document processor.
 
-## Deploy before enabling uploads
+## Cloudinary on the existing Bun service
+
+The portal can upload directly into authenticated Cloudinary storage. The API accepts either the server-side `CLOUDINARY_URL` or `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET`. Keep those credentials on the backend. No unsigned preset is required. Set the retailer's document policy and retention notice before enabling uploads.
+
+With both remote processor settings empty, the job uses local `clamscan` with current signatures and a short-lived Bun parser process. No second HTTP service or container is needed. If ClamAV is missing, uploads remain disabled. On Ubuntu the local dependencies are the distribution's clamav and clamav-freshclam packages. Keep definitions current, allow memory for scanning, and exercise both a synthetic photo and PDF before rollout. The local subprocess runs under the API service account. Operators requiring a separate OS security boundary can continue using the isolated processor.
+
+The API issues an immutable authenticated upload ID bound to the authorized document. The browser sends the file to Cloudinary and submits its size and SHA-256 to Qist. The worker reads the private file, checks both values, scans it and validates the content before enabling download or review. Existing R2 keys retain their storage routing. The Android and older portal upload endpoints remain supported.
+
+## Alternative deployment with a separate private R2 bucket and isolated processor
 
 1. Deploy this backend and confirm `GET /api/v1/capabilities` reports `documents: 1` and `organizationSettings: 2`. Do not deploy the new Settings save UI before this route is available.
 2. Create a **separate private R2 bucket**, with both `r2.dev` and custom-domain public access disabled. Create a dedicated server-only R2 API credential restricted to that bucket; do not reuse the public APK credential. Never point `DOCUMENTS_R2_BUCKET` at the public APK bucket. The API startup rejects equality with `R2_BUCKET`; operators must still verify R2 public access settings.

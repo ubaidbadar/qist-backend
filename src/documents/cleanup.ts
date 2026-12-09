@@ -1,3 +1,4 @@
+import { incomingKey, cloudRemove } from './cloudinary';
 import { Types } from 'mongoose';
 import { Document, DocumentQuota } from '../models/document';
 import { acrossTenants } from '../db/tenant_guard';
@@ -9,6 +10,16 @@ import type { DocumentStorage } from './storage';
 /** All deletion intents persist in Mongo until object deletion succeeds. */
 export async function cleanDocuments(storage: DocumentStorage) {
   const now = new Date();
+  // Keep tracking staging IDs beyond the lifetime of replayable upload signatures.
+  const expiredTickets = await acrossTenants(Document.find({ incomingUntil: { $lte: now }, processing: { $ne: 'processing' } }).limit(30));
+  for (const doc of expiredTickets) {
+    try {
+      const key = incomingKey(String(doc._id));
+      for (const type of ['raw', 'image', 'video']) await cloudRemove(key, type);
+      await Document.updateOne({ _id: doc._id, orgId: doc.orgId, incomingUntil: doc.incomingUntil },
+        { $unset: { incomingUntil: 1 } });
+    } catch { /* Retry until every staging copy has been removed. */ }
+  }
   const closed = await acrossTenants(
     Document.aggregate<{
       _id: Types.ObjectId;

@@ -1,8 +1,10 @@
+import { processLocally } from './local_processor';
+import { cloudKey, isCloudKey } from './cloudinary';
 import { createHash } from 'node:crypto';
 import { Document, DocumentQuota } from '../models/document';
 import { acrossTenants } from '../db/tenant_guard';
 import { env } from '../config/env';
-import { getDocumentStorage, documentStorageReady } from './storage';
+import { getDocumentStorage, documentObjectsAvailable, documentStorageReady } from './storage';
 import { withTransaction } from '../db/transaction';
 import { cleanDocuments } from './cleanup';
 import { UnsafeDocumentError } from './errors';
@@ -17,7 +19,8 @@ export function setDocumentProcessorForTests(next?: typeof processing) {
 }
 async function processBytes(bytes: Uint8Array) {
   if (processing) return processing(bytes);
-  if (!env.DOCUMENT_PROCESSOR_URL || !env.DOCUMENT_PROCESSOR_SECRET) throw new Error('Processor unavailable');
+  if (!env.DOCUMENT_PROCESSOR_URL && !env.DOCUMENT_PROCESSOR_SECRET) return processLocally(bytes);
+  if (!env.DOCUMENT_PROCESSOR_URL || !env.DOCUMENT_PROCESSOR_SECRET) throw new Error('Incomplete document processor configuration');
   const response = await fetch(new URL('/process', env.DOCUMENT_PROCESSOR_URL), {
     method: 'POST',
     headers: {
@@ -57,8 +60,9 @@ async function processBytes(bytes: Uint8Array) {
 }
 /** Durable DB leases, immutable output keys, no processing on the finance/check-in path. */
 export async function runDocumentJobs() {
-  if (!documentStorageReady()) return;
+  if (!documentObjectsAvailable()) return;
   const storage = getDocumentStorage();
+  if (!documentStorageReady()) return cleanDocuments(storage);
   for (let count = 0; count < 3; count++) {
     const now = new Date();
     const doc = await acrossTenants(
@@ -73,7 +77,8 @@ export async function runDocumentJobs() {
       ).select('+sourceKey +sourceHash'),
     );
     if (!doc) break;
-    const prefix = `${doc.orgId}/${doc._id}/${crypto.randomUUID()}`;
+    const pathPrefix = `${doc.orgId}/${doc._id}/${crypto.randomUUID()}`;
+    const prefix = doc.sourceKey && isCloudKey(doc.sourceKey) ? cloudKey(pathPrefix) : pathPrefix;
     const key = `${prefix}/original`;
     const previewKey = `${prefix}/preview`;
     try {

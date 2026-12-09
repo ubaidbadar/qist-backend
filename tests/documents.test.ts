@@ -1,3 +1,9 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { processLocally } from '../src/documents/local_processor';
+import { env } from '../src/config/env';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   DEFAULT_DOCUMENT_POLICY,
@@ -79,6 +85,27 @@ function pdfFixture(script = false) {
 }
 
 describe('private file processor', () => {
+  test('local processor requires a successful scanner exit before parsing a private file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'qist-local-test-'));
+    const previous = process.env.DOCUMENTS_SCANNER;
+    try {
+      const scanner = join(dir, 'scanner');
+      process.env.DOCUMENTS_SCANNER = scanner;
+      await writeFile(scanner, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+      const photo = await processLocally(await image());
+      expect(photo.contentType).toBe('image/jpeg');
+      expect(photo.preview?.length).toBeGreaterThan(0);
+      expect((await processLocally(pdfFixture())).contentType).toBe('application/pdf');
+      await writeFile(scanner, '#!/bin/sh\nexit 1\n');
+      await expect(processLocally(await image())).rejects.toBeInstanceOf(UnsafeDocumentError);
+      await writeFile(scanner, '#!/bin/sh\nexit 2\n');
+      await expect(processLocally(await image())).rejects.toThrow('scanner unavailable');
+    } finally {
+      if (previous === undefined) delete process.env.DOCUMENTS_SCANNER;
+      else process.env.DOCUMENTS_SCANNER = previous;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   test('fully decodes images, strips metadata and rejects HTML disguised as an image', async () => {
     const result = await validateDocument(await image());
     expect(result.contentType).toBe('image/jpeg');
@@ -239,6 +266,35 @@ describe.skipIf(!hasDatabase)('private document lifecycle and authorization', ()
         })
       ).status,
     ).toBe(200);
+  });
+  test('binds a direct upload to the retailer and checks its bytes before content access', async () => {
+    const previous = env.CLOUDINARY_URL;
+    env.CLOUDINARY_URL = 'cloudinary://test:fixture-secret@fixture';
+    try {
+      const response = await call<DocumentItem & { directUpload: { url: string; fields: Record<string, string> } }>(
+        'POST', '/documents?transfer=direct', { token: shop.token, body: {
+          contractId: contract._id, category: 'phone_box', consent: true, idempotencyKey: crypto.randomUUID(),
+        } },
+      );
+      expect(response.status).toBe(201);
+      const { _id, directUpload } = response.data;
+      expect(directUpload.url).toBe('https://api.cloudinary.com/v1_1/fixture/raw/upload');
+      expect(directUpload.fields.type).toBe('authenticated');
+      expect(directUpload.fields.overwrite).toBe('false');
+      expect(JSON.stringify(directUpload)).not.toContain('fixture-secret');
+      const bytes = await image();
+      files.set(directUpload.fields.public_id!, bytes);
+      const finish = (token: string) => call('PUT', `/documents/${_id}/content?transfer=direct`, {
+        token, body: { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') },
+      });
+      expect((await finish(other.token)).status).toBe(404);
+      expect((await finish(shop.token)).status).toBe(200);
+      expect((await content(_id)).status).toBe(403);
+      await runDocumentJobs();
+      expect((await content(_id)).status).toBe(200);
+    } finally {
+      env.CLOUDINARY_URL = previous;
+    }
   });
   test('creates are idempotent only for the exact document relationship', async () => {
     const key = crypto.randomUUID();

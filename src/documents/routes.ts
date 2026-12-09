@@ -43,6 +43,8 @@ import {
 import { documentAudit } from './audit';
 import { documentStorageReady, getDocumentStorage } from './storage';
 
+import { cloudinaryReady, cloudKey, incomingKey, uploadTicket } from './cloudinary';
+
 let activeUploads = 0;
 const uploadCapacity = async (_c: Context, next: () => Promise<void>) => {
   if (activeUploads >= 2)
@@ -342,7 +344,18 @@ export function documentRoutes() {
         await documentAudit(p, ctx, created._id, 'document.created');
         return created;
       });
-      return c.json({ data: serialize(p, doc, ctx) }, 201);
+      const item = serialize(p, doc, ctx);
+      if (p.kind === 'staff' && c.req.query('transfer') === 'direct' && cloudinaryReady() && doc.processing === 'uploading') {
+        const issued = doc.createdAt;
+        if (Date.now() - issued.getTime() > 50 * 60_000) return c.json({ data: item }, 201);
+        const claimed = await Document.updateOne(
+          { _id: doc._id, orgId: ctx.orgId, processing: 'uploading' },
+          { $max: { incomingUntil: new Date(issued.getTime() + 2 * 60 * 60_000) } },
+        );
+        if (claimed.matchedCount)
+          return c.json({ data: { ...item, directUpload: uploadTicket(incomingKey(String(doc._id)), issued) } }, 201);
+      }
+      return c.json({ data: item }, 201);
     })
     .put('/:id/content', uploadLimit, uploadCapacity, async (c) => {
       const p = c.var.documentPrincipal;
@@ -360,8 +373,25 @@ export function documentRoutes() {
         return c.json({ data: serialize(p, doc, ctx) });
       if (doc.processing !== 'uploading' || Date.now() - doc.createdAt.getTime() > 86_400_000)
         throw new ConflictError('Create a new upload.');
+      if (c.req.query('transfer') === 'direct') {
+        if (p.kind !== 'staff' || !doc.incomingUntil || doc.incomingUntil <= new Date()) throw new ForbiddenError();
+        const receipt = input(z.object({
+          bytes: z.number().int().positive(), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+        }), await readJson(c));
+        if (receipt.bytes > Math.min(ctx.policy.maxFileBytes, (doc.policySnapshot as { maxFileBytes: number }).maxFileBytes))
+          throw new PayloadTooLargeError();
+        const updated = await Document.findOneAndUpdate(
+          { _id: doc._id, orgId: ctx.orgId, processing: 'uploading', uploadLease: null },
+          { $set: { processing: 'processing', sourceKey: incomingKey(String(doc._id)),
+            sourceHash: receipt.sha256, bytes: receipt.bytes, leaseUntil: null }, $inc: { version: 1 } },
+          { returnDocument: 'after' },
+        );
+        if (!updated) throw new ConflictError('This upload changed. Refresh and try again.');
+        return c.json({ data: serialize(p, updated, ctx) });
+      }
       const lease = crypto.randomUUID();
-      const key = `${ctx.orgId}/${doc._id}/source-${crypto.randomUUID()}`;
+      const pathKey = `${ctx.orgId}/${doc._id}/source-${crypto.randomUUID()}`;
+      const key = cloudinaryReady() ? cloudKey(pathKey) : pathKey;
       const claimed = await Document.updateOne(
         {
           _id: doc._id,
