@@ -22,6 +22,7 @@ import {
   validSigninSignature,
 } from '../src/lib/trusted_device_auth';
 
+import { whatsappTestOutbox } from '../src/lib/whatsapp';
 import fixture from './fixtures/trusted-signin.json';
 
 test('Java-compatible canonical signature fixture rejects changed purpose and number', () => {
@@ -53,10 +54,9 @@ function key() {
 }
 describe.skipIf(!hasDatabase)('trusted Locker authentication', () => {
   beforeAll(prepareDatabase);
-  async function owner() {
+  async function owner(phone = randomMobile()) {
     const shop = await signupOrg();
     const branchId = shop.session.branches[0]._id;
-    const phone = randomMobile();
     const customer = (
       await call<Customer>('POST', '/customers', {
         token: shop.token,
@@ -227,6 +227,98 @@ describe.skipIf(!hasDatabase)('trusted Locker authentication', () => {
     expect((await claim(meta.requestId, n)).data.state).toBe('pending');
     expect((await decision(o, meta, 'approve', remote.data.number)).status).toBe(200);
     expect((await claim(meta.requestId, n)).data.state).toBe('approved');
+  });
+
+  test('new verified Locker clients can sign in without creating a password', async () => {
+    const o = await owner();
+    const proof = await local(o);
+    expect((await decision(o, proof.meta, 'approve')).status).toBe(200);
+    const approved = await claim(proof.meta.requestId, proof.n);
+    const exchange = await call<{ next: string; accessToken: string }>(
+      'POST', '/customer-app/auth/device/exchange',
+      { body: { ticket: approved.data.ticket, nonce: proof.n, sessionOnly: true } },
+    );
+    expect(exchange.status).toBe(200);
+    expect(exchange.data.next).toBe('session');
+    expect(exchange.data.accessToken).toBeTruthy();
+    const account = await CustomerAccount.findOne({ phone: o.phone }).select('+passwordHash').lean();
+    expect(account?.passwordHash).toBeNull();
+  });
+
+  test('WhatsApp is nonce-bound, one-use and never changes a password', async () => {
+    const o = await owner();
+    const n = nonce();
+    const requested = await call<{ requestId: string }>('POST', '/customer-app/auth/whatsapp/request',
+      { body: { phone: o.phone, nonce: n } });
+    expect(requested.status).toBe(201);
+    const code = whatsappTestOutbox.filter((m) => m.phone === o.phone).at(-1)!.code;
+    expect(requested.data).not.toHaveProperty('code');
+    const verify = (candidate: string, proofNonce = n) => call<{ accessToken: string }>(
+      'POST', '/customer-app/auth/whatsapp/verify',
+      { body: { requestId: requested.data.requestId, nonce: proofNonce, code: candidate } },
+    );
+    expect((await verify(code, nonce())).status).toBe(400);
+    expect((await verify(code === '000000' ? '000001' : '000000')).status).toBe(400);
+    const result = await verify(code);
+    expect(result.status).toBe(200);
+    expect(result.data.accessToken).toBeTruthy();
+    expect((await verify(code)).status).toBe(400);
+    const account = await CustomerAccount.findOne({ phone: o.phone }).select('+passwordHash').lean();
+    expect(account?.passwordHash).toBeNull();
+  });
+
+  test('match requests reach every eligible phone and exactly one decision wins', async () => {
+    const a = await owner();
+    const b = await owner(a.phone);
+    const unrelated = await owner();
+    const n = nonce();
+    const remote = await call<Challenge & { number: string }>('POST', '/customer-app/auth/device/request', {
+      body: { phone: a.phone, nonce: n, method: 'match' },
+    });
+    expect(remote.status).toBe(201);
+    expect(remote.data).not.toHaveProperty('choices');
+    const read = async (o: typeof a, match = true) =>
+      (await call<{ requests: (Challenge & { choices?: string[] })[] }>(
+        'GET', '/device/customer-auth/pending' + (match ? '?match=1' : ''), { token: o.credential.token },
+      )).data.requests.find((r) => r.requestId === remote.data.requestId);
+    const first = await read(a);
+    const second = await read(b);
+    expect(first?.kind).toBe('match');
+    expect(first?.choices).toContain(remote.data.number);
+    expect(new Set(first?.choices).size).toBe(3);
+    expect(second?.choices).toEqual(first?.choices);
+    expect(first).not.toHaveProperty('number');
+    expect(first).not.toHaveProperty('targets');
+    expect(await read(a, false)).toBeUndefined();
+    expect(await read(unrelated)).toBeUndefined();
+    expect((await decision(unrelated, first!, 'approve', remote.data.number)).status).toBe(401);
+    const results = await Promise.all([
+      decision(a, first!, 'approve', remote.data.number),
+      decision(b, second!, 'approve', remote.data.number),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 401]);
+    expect((await claim(remote.data.requestId, n)).data.state).toBe('approved');
+    expect((await claim(remote.data.requestId, n)).status).toBe(401);
+    expect(await read(a)).toBeUndefined();
+    expect(await read(b)).toBeUndefined();
+  });
+
+  test('a wrong match choice denies the shared request across all eligible phones', async () => {
+    const a = await owner();
+    const b = await owner(a.phone);
+    const n = nonce();
+    const remote = await call<Challenge & { number: string }>('POST', '/customer-app/auth/device/request', {
+      body: { phone: a.phone, nonce: n, method: 'match' },
+    });
+    expect(remote.status).toBe(201);
+    const pending = await call<{ requests: (Challenge & { choices: string[] })[] }>(
+      'GET', '/device/customer-auth/pending?match=1', { token: a.credential.token },
+    );
+    const meta = pending.data.requests.find((r) => r.requestId === remote.data.requestId)!;
+    const wrong = meta.choices.find((choice) => choice !== remote.data.number)!;
+    expect((await decision(a, meta, 'approve', wrong)).status).toBe(400);
+    expect((await decision(b, meta, 'approve', remote.data.number)).status).toBe(401);
+    expect((await claim(meta.requestId, n)).data.state).toBe('denied');
   });
 
   test('rejects grants after release, revocation, expiry or account deletion', async () => {

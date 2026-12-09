@@ -6,6 +6,7 @@ import * as controller from '../controllers/customer_app_controller';
 import { authenticateCustomer } from '../lib/customer_session';
 import { createRouter } from '../lib/hono';
 import { rateLimit } from '../middleware/rate_limit';
+import { whatsappAvailable } from '../lib/whatsapp';
 
 const pushLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 60, enabled: env.NODE_ENV !== 'test' });
 const authLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, enabled: env.NODE_ENV !== 'test' });
@@ -14,7 +15,7 @@ const recoveryLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, enabled: env
 export const customerAppRoutes = createRouter()
   .get('/config', (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json({ data: { maintenance: env.CUSTOMER_APP_MAINTENANCE } });
+    return c.json({ data: { maintenance: env.CUSTOMER_APP_MAINTENANCE, whatsappAvailable: whatsappAvailable() } });
   })
   .use('*', async (c, next) => {
     // Account deletion remains available to an authenticated customer during app maintenance/upgrades.
@@ -29,6 +30,8 @@ export const customerAppRoutes = createRouter()
   .post('/auth/device/verify-code', authLimit, ...trusted.verifyLockerCode)
   .post('/auth/device/claim', signinPollLimit, ...trusted.claim)
   .post('/auth/device/cancel', authLimit, ...trusted.cancel)
+  .post('/auth/whatsapp/request', recoveryLimit, ...controller.requestWhatsApp)
+  .post('/auth/whatsapp/verify', authLimit, ...controller.verifyWhatsApp)
   .post('/auth/start', authLimit, ...controller.start)
   .post('/auth/request-code', recoveryLimit, ...controller.requestCode)
   .post('/auth/verify-code', authLimit, ...controller.verifyCode)

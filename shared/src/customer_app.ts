@@ -16,6 +16,13 @@ const deviceHandoffTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Invali
 export const customerDeviceAuthExchangeSchema = z.object({
   ticket: deviceHandoffTokenSchema,
   nonce: deviceHandoffTokenSchema,
+  sessionOnly: z.boolean().default(false),
+});
+export const customerWhatsappRequestSchema = customerRecoverySchema.extend({ nonce: deviceHandoffTokenSchema });
+export const customerWhatsappVerifySchema = z.object({
+  requestId: objectIdSchema,
+  nonce: deviceHandoffTokenSchema,
+  code: z.string().regex(/^\d{6}$/),
 });
 export interface CustomerDeviceAuthSession {
   next: 'session';
