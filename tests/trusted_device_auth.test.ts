@@ -53,10 +53,9 @@ function key() {
 }
 describe.skipIf(!hasDatabase)('trusted Locker authentication', () => {
   beforeAll(prepareDatabase);
-  async function owner() {
+  async function owner(phone = randomMobile()) {
     const shop = await signupOrg();
     const branchId = shop.session.branches[0]._id;
-    const phone = randomMobile();
     const customer = (
       await call<Customer>('POST', '/customers', {
         token: shop.token,
@@ -227,6 +226,60 @@ describe.skipIf(!hasDatabase)('trusted Locker authentication', () => {
     expect((await claim(meta.requestId, n)).data.state).toBe('pending');
     expect((await decision(o, meta, 'approve', remote.data.number)).status).toBe(200);
     expect((await claim(meta.requestId, n)).data.state).toBe('approved');
+  });
+
+  test('match requests reach every eligible phone and exactly one decision wins', async () => {
+    const a = await owner();
+    const b = await owner(a.phone);
+    const unrelated = await owner();
+    const n = nonce();
+    const remote = await call<Challenge & { number: string }>('POST', '/customer-app/auth/device/request', {
+      body: { phone: a.phone, nonce: n, method: 'match' },
+    });
+    expect(remote.status).toBe(201);
+    expect(remote.data).not.toHaveProperty('choices');
+    const read = async (o: typeof a, match = true) =>
+      (await call<{ requests: (Challenge & { choices?: string[] })[] }>(
+        'GET', '/device/customer-auth/pending' + (match ? '?match=1' : ''), { token: o.credential.token },
+      )).data.requests.find((r) => r.requestId === remote.data.requestId);
+    const first = await read(a);
+    const second = await read(b);
+    expect(first?.kind).toBe('match');
+    expect(first?.choices).toContain(remote.data.number);
+    expect(new Set(first?.choices).size).toBe(3);
+    expect(second?.choices).toEqual(first?.choices);
+    expect(first).not.toHaveProperty('number');
+    expect(first).not.toHaveProperty('targets');
+    expect(await read(a, false)).toBeUndefined();
+    expect(await read(unrelated)).toBeUndefined();
+    expect((await decision(unrelated, first!, 'approve', remote.data.number)).status).toBe(401);
+    const results = await Promise.all([
+      decision(a, first!, 'approve', remote.data.number),
+      decision(b, second!, 'approve', remote.data.number),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 401]);
+    expect((await claim(remote.data.requestId, n)).data.state).toBe('approved');
+    expect((await claim(remote.data.requestId, n)).status).toBe(401);
+    expect(await read(a)).toBeUndefined();
+    expect(await read(b)).toBeUndefined();
+  });
+
+  test('a wrong match choice denies the shared request across all eligible phones', async () => {
+    const a = await owner();
+    const b = await owner(a.phone);
+    const n = nonce();
+    const remote = await call<Challenge & { number: string }>('POST', '/customer-app/auth/device/request', {
+      body: { phone: a.phone, nonce: n, method: 'match' },
+    });
+    expect(remote.status).toBe(201);
+    const pending = await call<{ requests: (Challenge & { choices: string[] })[] }>(
+      'GET', '/device/customer-auth/pending?match=1', { token: a.credential.token },
+    );
+    const meta = pending.data.requests.find((r) => r.requestId === remote.data.requestId)!;
+    const wrong = meta.choices.find((choice) => choice !== remote.data.number)!;
+    expect((await decision(a, meta, 'approve', wrong)).status).toBe(400);
+    expect((await decision(b, meta, 'approve', remote.data.number)).status).toBe(401);
+    expect((await claim(meta.requestId, n)).data.state).toBe('denied');
   });
 
   test('rejects grants after release, revocation, expiry or account deletion', async () => {
