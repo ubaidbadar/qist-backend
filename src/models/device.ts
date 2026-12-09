@@ -41,6 +41,9 @@ const deviceSchema = new Schema(
           pushToken: { type: String, default: '' },
           appVersion: { type: String, default: '' },
           platform: { type: String, default: 'android' },
+          factoryResetAllowed: { type: Boolean, default: false },
+          factoryResetReported: { type: Boolean, default: undefined },
+          factoryResetReportedAt: { type: Date, default: undefined },
           authPublicKey: { type: String, default: null, select: false },
           authKeyId: { type: String, default: null },
           customerApp: {
