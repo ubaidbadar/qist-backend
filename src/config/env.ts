@@ -50,7 +50,7 @@ const envSchema = z
     SMTP_FROM: optionalText,
     /** Customer app maintenance gate; disabled until explicitly configured. */
     CUSTOMER_APP_MAINTENANCE: z.stringbool().default(false),
-    CUSTOMER_WHATSAPP_ENABLED: z.stringbool().default(false),
+    CUSTOMER_WHATSAPP_ENABLED: z.stringbool().default(true),
     WHATSAPP_ACCESS_TOKEN: optionalText,
     WHATSAPP_PHONE_NUMBER_ID: z.preprocess((value) => value === '' ? undefined : value, z.string().regex(/^\d+$/).optional()),
     WHATSAPP_AUTH_TEMPLATE: optionalText,

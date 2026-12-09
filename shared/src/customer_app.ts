@@ -23,6 +23,7 @@ export const customerWhatsappVerifySchema = z.object({
   requestId: objectIdSchema,
   nonce: deviceHandoffTokenSchema,
   code: z.string().regex(/^\d{6}$/),
+  passwordSetup: z.boolean().default(false),
 });
 export interface CustomerDeviceAuthSession {
   next: 'session';
