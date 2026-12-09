@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { env } from '../src/config/env';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   DEFAULT_DOCUMENT_POLICY,
@@ -239,6 +241,35 @@ describe.skipIf(!hasDatabase)('private document lifecycle and authorization', ()
         })
       ).status,
     ).toBe(200);
+  });
+  test('binds a direct upload to the retailer and checks its bytes before content access', async () => {
+    const previous = env.CLOUDINARY_URL;
+    env.CLOUDINARY_URL = 'cloudinary://test:fixture-secret@fixture';
+    try {
+      const response = await call<DocumentItem & { directUpload: { url: string; fields: Record<string, string> } }>(
+        'POST', '/documents?transfer=direct', { token: shop.token, body: {
+          contractId: contract._id, category: 'phone_box', consent: true, idempotencyKey: crypto.randomUUID(),
+        } },
+      );
+      expect(response.status).toBe(201);
+      const { _id, directUpload } = response.data;
+      expect(directUpload.url).toBe('https://api.cloudinary.com/v1_1/fixture/raw/upload');
+      expect(directUpload.fields.type).toBe('authenticated');
+      expect(directUpload.fields.overwrite).toBe('false');
+      expect(JSON.stringify(directUpload)).not.toContain('fixture-secret');
+      const bytes = await image();
+      files.set(directUpload.fields.public_id!, bytes);
+      const finish = (token: string) => call('PUT', `/documents/${_id}/content?transfer=direct`, {
+        token, body: { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') },
+      });
+      expect((await finish(other.token)).status).toBe(404);
+      expect((await finish(shop.token)).status).toBe(200);
+      expect((await content(_id)).status).toBe(403);
+      await runDocumentJobs();
+      expect((await content(_id)).status).toBe(200);
+    } finally {
+      env.CLOUDINARY_URL = previous;
+    }
   });
   test('creates are idempotent only for the exact document relationship', async () => {
     const key = crypto.randomUUID();

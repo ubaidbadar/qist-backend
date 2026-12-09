@@ -26,6 +26,10 @@ const envSchema = z
     /** Public web OAuth client ID used by Google Identity Services and verified by the API. */
     GOOGLE_CLIENT_ID: optionalText,
     // Needed from the uploads / email phases on; required in production.
+    CLOUDINARY_URL: z.preprocess(value => value === '' ? undefined : value, z.url({ protocol: /^cloudinary$/ }).optional()),
+    CLOUDINARY_CLOUD_NAME: optionalText,
+    CLOUDINARY_API_KEY: optionalText,
+    CLOUDINARY_API_SECRET: optionalText,
     DOCUMENTS_R2_BUCKET: optionalText,
     DOCUMENTS_R2_ACCESS_KEY_ID: optionalText,
     DOCUMENTS_R2_SECRET_ACCESS_KEY: optionalText,

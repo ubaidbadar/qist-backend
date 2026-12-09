@@ -41,6 +41,7 @@ const schema = new Schema(
     previewKey: { type: String, select: false },
     leaseUntil: { type: Date, default: null },
     attempts: { type: Number, default: 0 },
+    incomingUntil: { type: Date },
     uploadLease: { type: String, default: null },
     garbageKeys: { type: [String], default: [], select: false },
     retentionStartsAt: { type: Date, default: null },
