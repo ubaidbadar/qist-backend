@@ -15,11 +15,14 @@ function privateBucketReady() {
   return env.DOCUMENTS_R2_BUCKET && env.R2_ACCOUNT_ID &&
     env.DOCUMENTS_R2_ACCESS_KEY_ID && env.DOCUMENTS_R2_SECRET_ACCESS_KEY;
 }
+export function documentObjectsAvailable() {
+  return Boolean(storage || cloudinaryReady() || privateBucketReady());
+}
 export function documentStorageReady() {
   const scanner = env.DOCUMENT_PROCESSOR_URL || env.DOCUMENT_PROCESSOR_SECRET
     ? env.DOCUMENT_PROCESSOR_URL && env.DOCUMENT_PROCESSOR_SECRET
     : localScanner();
-  return Boolean(storage || ((cloudinaryReady() || privateBucketReady()) && scanner));
+  return Boolean(storage || (documentObjectsAvailable() && scanner));
 }
 export function getDocumentStorage(): DocumentStorage {
   if (storage) return storage;
