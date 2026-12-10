@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { Document, DocumentQuota } from '../models/document';
 import { acrossTenants } from '../db/tenant_guard';
 import { env } from '../config/env';
-import { getDocumentStorage, documentObjectsAvailable, documentStorageReady } from './storage';
+import { getDocumentStorage, documentObjectsAvailable } from './storage';
 import { withTransaction } from '../db/transaction';
 import { cleanDocuments } from './cleanup';
 import { UnsafeDocumentError } from './errors';
@@ -19,50 +19,12 @@ export function setDocumentProcessorForTests(next?: typeof processing) {
 }
 async function processBytes(bytes: Uint8Array) {
   if (processing) return processing(bytes);
-  if (!env.DOCUMENT_PROCESSOR_URL && !env.DOCUMENT_PROCESSOR_SECRET) return processLocally(bytes);
-  if (!env.DOCUMENT_PROCESSOR_URL || !env.DOCUMENT_PROCESSOR_SECRET) throw new Error('Incomplete document processor configuration');
-  const response = await fetch(new URL('/process', env.DOCUMENT_PROCESSOR_URL), {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${env.DOCUMENT_PROCESSOR_SECRET}`,
-      'Content-Type': 'application/octet-stream',
-    },
-    body: bytes,
-    signal: AbortSignal.timeout(70_000),
-    redirect: 'error',
-  });
-  if (response.status === 422)
-    throw new UnsafeDocumentError('This file could not pass the safety check. Choose another copy.');
-  if (!response.ok || !response.body) throw new Error('Processor unavailable');
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for await (const chunk of response.body) {
-    length += chunk.byteLength;
-    if (length > 20 * 1024 * 1024) throw new Error('Processor response limit');
-    chunks.push(chunk);
-  }
-  const data: unknown = JSON.parse(Buffer.concat(chunks).toString());
-  if (
-    !data ||
-    typeof data !== 'object' ||
-    !('contentType' in data) ||
-    !['image/jpeg', 'application/pdf'].includes(String(data.contentType)) ||
-    !('data' in data) ||
-    typeof data.data !== 'string'
-  )
-    throw new Error('Invalid processor response');
-  const result = Buffer.from(data.data, 'base64');
-  if (!result.length || result.length > 10 * 1024 * 1024) throw new Error('Processor response limit');
-  const preview =
-    'preview' in data && typeof data.preview === 'string' ? Buffer.from(data.preview, 'base64') : undefined;
-  if (preview && preview.length > 1024 * 1024) throw new Error('Processor preview limit');
-  return { bytes: result, contentType: String(data.contentType), preview };
+  return processLocally(bytes);
 }
 /** Durable DB leases, immutable output keys, no processing on the finance/check-in path. */
 export async function runDocumentJobs() {
   if (!documentObjectsAvailable()) return;
   const storage = getDocumentStorage();
-  if (!documentStorageReady()) return cleanDocuments(storage);
   for (let count = 0; count < 3; count++) {
     const now = new Date();
     const doc = await acrossTenants(
