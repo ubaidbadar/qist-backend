@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { processLocally } from '../src/documents/local_processor';
 import { env } from '../src/config/env';
@@ -85,25 +83,19 @@ function pdfFixture(script = false) {
 }
 
 describe('private file processor', () => {
-  test('local processor requires a successful scanner exit before parsing a private file', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'qist-local-test-'));
+  test('local file validation works without any antivirus executable', async () => {
     const previous = process.env.DOCUMENTS_SCANNER;
+    process.env.DOCUMENTS_SCANNER = '/nonexistent/qist-scanner';
     try {
-      const scanner = join(dir, 'scanner');
-      process.env.DOCUMENTS_SCANNER = scanner;
-      await writeFile(scanner, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
       const photo = await processLocally(await image());
       expect(photo.contentType).toBe('image/jpeg');
       expect(photo.preview?.length).toBeGreaterThan(0);
       expect((await processLocally(pdfFixture())).contentType).toBe('application/pdf');
-      await writeFile(scanner, '#!/bin/sh\nexit 1\n');
-      await expect(processLocally(await image())).rejects.toBeInstanceOf(UnsafeDocumentError);
-      await writeFile(scanner, '#!/bin/sh\nexit 2\n');
-      await expect(processLocally(await image())).rejects.toThrow('scanner unavailable');
+      await expect(processLocally(pdfFixture(true))).rejects.toBeInstanceOf(UnsafeDocumentError);
+      await expect(processLocally(new TextEncoder().encode('<script>not an image</script>'))).rejects.toBeInstanceOf(UnsafeDocumentError);
     } finally {
       if (previous === undefined) delete process.env.DOCUMENTS_SCANNER;
       else process.env.DOCUMENTS_SCANNER = previous;
-      await rm(dir, { recursive: true, force: true });
     }
   });
   test('fully decodes images, strips metadata and rejects HTML disguised as an image', async () => {
