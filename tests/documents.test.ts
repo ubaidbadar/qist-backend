@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
 import { processLocally } from '../src/documents/local_processor';
 import { env } from '../src/config/env';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -15,7 +14,7 @@ import {
 } from '@shop/shared';
 import sharp from 'sharp';
 import { createApp } from '../src/app';
-import { setDocumentRuntimeForTests } from '../src/documents/storage';
+import { documentStorageReady, setDocumentRuntimeForTests } from '../src/documents/storage';
 import { runDocumentJobs, setDocumentProcessorForTests } from '../src/documents/process_jobs';
 import { createDocumentProcessor } from '../src/documents/processor_server';
 import { validateDocument } from '../src/documents/validate_file';
@@ -83,6 +82,24 @@ function pdfFixture(script = false) {
 }
 
 describe('private file processor', () => {
+  test('Cloudinary readiness does not require antivirus or a remote processor', () => {
+    const previous = { ...env };
+    const scanner = process.env.DOCUMENTS_SCANNER;
+    try {
+      env.CLOUDINARY_URL = 'cloudinary://test-key:test-secret@test-cloud';
+      env.CLOUDINARY_CLOUD_NAME = undefined;
+      env.CLOUDINARY_API_KEY = undefined;
+      env.CLOUDINARY_API_SECRET = undefined;
+      env.DOCUMENT_PROCESSOR_URL = undefined;
+      env.DOCUMENT_PROCESSOR_SECRET = 'unused-legacy-setting'.repeat(2);
+      process.env.DOCUMENTS_SCANNER = '/nonexistent/qist-scanner';
+      expect(documentStorageReady()).toBe(true);
+    } finally {
+      Object.assign(env, previous);
+      if (scanner === undefined) delete process.env.DOCUMENTS_SCANNER;
+      else process.env.DOCUMENTS_SCANNER = scanner;
+    }
+  });
   test('local file validation works without any antivirus executable', async () => {
     const previous = process.env.DOCUMENTS_SCANNER;
     process.env.DOCUMENTS_SCANNER = '/nonexistent/qist-scanner';
