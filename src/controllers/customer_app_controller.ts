@@ -141,10 +141,11 @@ export const setPassword = publicController.createHandlers(
     })
       .select('+tokenVersion +setup +passwordHash')
       .lean();
-    if (!account || !account.setup || account.passwordHash ||
+    if (!account || !account.setup || (account.passwordHash &&
+      (!account.setup.whatsappReset || account.setup.deviceBinding)) ||
       (!account.setup.deviceBinding && account.setup.whatsappAccountVersion !== account.tokenVersion))
       throw new ValidationError(
-        'Verification expired. Sign in again on your enrolled phone or request a new code.',
+        'Verification expired. Request a new code.',
       );
     if (account.setup?.deviceBinding && account.setup.deviceBinding.accountVersion !== account.tokenVersion)
       throw new UnauthorizedError('Device sign-in is no longer valid.');
@@ -164,7 +165,7 @@ export const setPassword = publicController.createHandlers(
         tokenVersion: account.tokenVersion,
         'setup.digest': digest,
         'setup.expiresAt': { $gt: new Date() },
-        passwordHash: null,
+        passwordHash: account.passwordHash ?? null,
       },
       {
         $set: { passwordHash, sessions: [{ id, expiresAt }] },
@@ -279,7 +280,7 @@ export const exchangeDeviceHandoff = publicController.createHandlers(
   },
 );
 
-// A separate nonce-bound WhatsApp challenge, not a password-reset proof or a Locker grant.
+// A nonce-bound WhatsApp challenge can issue a one-use password proof, never a Locker grant.
 const whatsappDigest = (requestId: string, nonceHash: string, code: string) =>
   createHmac('sha256', env.JWT_REFRESH_SECRET)
     .update(['customer-whatsapp-v1', requestId, nonceHash, code].join(':')).digest('hex');
@@ -334,7 +335,7 @@ export const verifyWhatsApp = publicController.createHandlers(
   async (c) => {
     c.header('Cache-Control', 'no-store');
     if (!whatsappAvailable()) throw new AppError('SERVICE_UNAVAILABLE', 503, 'WhatsApp sign-in is unavailable.');
-    const { requestId, nonce, code, passwordSetup } = c.req.valid('json');
+    const { requestId, nonce, code, passwordSetup, passwordReset } = c.req.valid('json');
     const now = new Date();
     const invalid = () => new AppError('OTP_CODE_INVALID', 400, 'That code is incorrect or expired.');
     const nonceHash = signinHash(nonce);
@@ -359,18 +360,18 @@ export const verifyWhatsApp = publicController.createHandlers(
       { $set: { state: 'claimed' } },
     );
     if (consumed.modifiedCount !== 1) throw invalid();
-    if (passwordSetup) {
+    if (passwordSetup || passwordReset) {
       const account = await CustomerAccount.findOne({
         _id: request.accountId, phone: request.phone, tokenVersion: request.accountVersion,
       }).select('+passwordHash +tokenVersion').lean();
       if (!account) throw invalid();
-      if (!account.passwordHash) {
+      if (!account.passwordHash || passwordReset) {
         const setupToken = randomBytes(32).toString('base64url');
         const expiresAt = new Date(Date.now() + RESET_TTL);
         const updated = await CustomerAccount.updateOne(
-          { _id: account._id, tokenVersion: account.tokenVersion, passwordHash: null },
+          { _id: account._id, tokenVersion: account.tokenVersion, passwordHash: account.passwordHash ?? null },
           { $set: { setup: { digest: setupDigest(request.phone, setupToken), expiresAt,
-            whatsappAccountVersion: account.tokenVersion } } },
+            whatsappAccountVersion: account.tokenVersion, whatsappReset: passwordReset } } },
         );
         if (updated.modifiedCount !== 1) throw invalid();
         return c.json({ data: { next: 'password' as const, phone: request.phone, setupToken, expiresAt: expiresAt.toISOString() } });
