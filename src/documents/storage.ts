@@ -2,7 +2,6 @@ import { S3Client } from 'bun';
 import { env } from '../config/env';
 import { AppError } from '../lib/errors';
 
-import { localScanner } from './local_processor';
 import { cloudinaryReady, cloudStream, cloudWrite, cloudRemove, isCloudKey } from './cloudinary';
 
 export interface DocumentStorage {
@@ -19,10 +18,7 @@ export function documentObjectsAvailable() {
   return Boolean(storage || cloudinaryReady() || privateBucketReady());
 }
 export function documentStorageReady() {
-  const scanner = env.DOCUMENT_PROCESSOR_URL || env.DOCUMENT_PROCESSOR_SECRET
-    ? env.DOCUMENT_PROCESSOR_URL && env.DOCUMENT_PROCESSOR_SECRET
-    : localScanner();
-  return Boolean(storage || (documentObjectsAvailable() && scanner));
+  return documentObjectsAvailable();
 }
 export function getDocumentStorage(): DocumentStorage {
   if (storage) return storage;
