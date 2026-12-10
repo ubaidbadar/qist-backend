@@ -24,6 +24,7 @@ export const customerWhatsappVerifySchema = z.object({
   nonce: deviceHandoffTokenSchema,
   code: z.string().regex(/^\d{6}$/),
   passwordSetup: z.boolean().default(false),
+  passwordReset: z.boolean().default(false),
 });
 export interface CustomerDeviceAuthSession {
   next: 'session';
@@ -41,7 +42,7 @@ export const customerVerifyCodeSchema = customerRecoverySchema.extend({
   code: z.string().regex(/^\d{6}$/, 'Enter the six-digit Locker code'),
 });
 export const customerSetPasswordSchema = customerLoginSchema.extend({
-  setupToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Verify with your enrolled phone again'),
+  setupToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Verify your phone again'),
 });
 export interface CustomerAppConfig {
   maintenance: boolean;

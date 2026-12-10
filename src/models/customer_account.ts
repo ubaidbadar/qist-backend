@@ -10,6 +10,7 @@ const resetSchema = new Schema({
 const setupSchema = new Schema({
   digest: { type: String, required: true }, expiresAt: { type: Date, required: true },
   whatsappAccountVersion: { type: Number, default: undefined },
+  whatsappReset: { type: Boolean, default: undefined },
   deviceBinding: { type: new Schema({
     accountVersion: { type: Number, required: true },
     deviceId: { type: Schema.Types.ObjectId, required: true }, orgId: { type: Schema.Types.ObjectId, required: true },

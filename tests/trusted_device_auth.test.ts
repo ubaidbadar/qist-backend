@@ -22,6 +22,7 @@ import {
   validSigninSignature,
 } from '../src/lib/trusted_device_auth';
 
+import { hashPassword } from '../src/lib/passwords';
 import { whatsappTestOutbox } from '../src/lib/whatsapp';
 import fixture from './fixtures/trusted-signin.json';
 
@@ -266,6 +267,31 @@ describe.skipIf(!hasDatabase)('trusted Locker authentication', () => {
     expect(saved.data.accessToken).toBeTruthy();
     expect((await call('POST', '/customer-app/auth/set-password', { body: setup })).status).toBe(400);
     expect((await call('POST', '/customer-app/auth/login', { body: { phone: o.phone, password: setup.password } })).status).toBe(200);
+  });
+
+  test('WhatsApp recovery requires a new password and revokes old sessions', async () => {
+    const o = await owner();
+    const previous = 'old-password-123';
+    const next = 'new-password-123';
+    await CustomerAccount.updateOne({ phone: o.phone }, { $set: { passwordHash: await hashPassword(previous) } }, { upsert: true });
+    const old = await call<{ accessToken: string }>('POST', '/customer-app/auth/login', { body: { phone: o.phone, password: previous } });
+    expect(old.status).toBe(200);
+    const n = nonce();
+    const requested = await call<{ requestId: string }>('POST', '/customer-app/auth/whatsapp/request', { body: { phone: o.phone, nonce: n } });
+    expect(requested.status).toBe(201);
+    const code = whatsappTestOutbox.filter((m) => m.phone === o.phone).at(-1)!.code;
+    const body = { requestId: requested.data.requestId, nonce: n, code, passwordReset: true };
+    const proof = await call<{ next: string; setupToken: string }>('POST', '/customer-app/auth/whatsapp/verify', { body });
+    expect(proof.status).toBe(200);
+    expect(proof.data.next).toBe('password');
+    expect(proof.data).not.toHaveProperty('accessToken');
+    expect((await call('POST', '/customer-app/auth/whatsapp/verify', { body })).status).toBe(400);
+    const setup = { phone: o.phone, setupToken: proof.data.setupToken, password: next };
+    expect((await call('POST', '/customer-app/auth/set-password', { body: setup })).status).toBe(200);
+    expect((await call('POST', '/customer-app/auth/set-password', { body: setup })).status).toBe(400);
+    expect((await call('GET', '/customer-app/overview', { token: old.data.accessToken })).status).toBe(401);
+    expect((await call('POST', '/customer-app/auth/login', { body: { phone: o.phone, password: previous } })).status).not.toBe(200);
+    expect((await call('POST', '/customer-app/auth/login', { body: { phone: o.phone, password: next } })).status).toBe(200);
   });
 
   test('WhatsApp is nonce-bound, one-use and never changes a password', async () => {
